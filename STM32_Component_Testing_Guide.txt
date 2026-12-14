@@ -1,0 +1,180 @@
+Here is your step-by-step guide to test each component individually
+using STM32CubeMX and STM32CubeIDE.
+
+CRITICAL SAFETY NOTE: Do not connect the stepper motors’ power (the red
+wire on the ULN2003 board) to the Nucleo’s 5V pin. Use an external 5V
+supply (or battery pack) for the motors and connect the external GND to
+the Nucleo’s GND.
+
+============================================================ STEP 0:
+CREATE THE BASE PROJECT
+============================================================
+
+1.  Open STM32CubeMX. Click New Project.
+2.  Search for STM32F446RE and select the NUCLEO-F446RE board. Click
+    Start Project.
+3.  (Optional but recommended) Go to System Core -> RCC and set HSE to
+    Crystal/Ceramic Resonator (if your board has an external crystal,
+    standard Nucleos do).
+4.  Go to Project Manager tab:
+    -   Project Name: Dispenser_Test
+    -   Toolchain/IDE: STM32CubeIDE
+5.  Click Generate Code and open it in STM32CubeIDE.
+
+============================================================ TEST 1: LCD
+(I2C) ============================================================
+
+We will use the built-in HAL I2C to print “Hello”.
+
+1.  CubeMX:
+    -   Go to Connectivity -> I2C1.
+    -   Set I2C to I2C.
+    -   The pins PB8 (SCL) and PB9 (SDA) should turn green.
+2.  Generate code.
+3.  STM32CubeIDE:
+    -   In main.c, add this basic LCD init and print function above
+        main():
+
+#include <string.h>
+
+#define LCD_ADDR (0x27 << 1) // Change to 0x3F if 0x27 doesn’t work
+
+void LCD_Send(uint8_t data, uint8_t mode) { uint8_t up = mode | (data &
+0xF0) | 0x08; // Backlight on uint8_t lo = mode | ((data << 4) & 0xF0) |
+0x08; uint8_t arr[4] = {up, up | 0x04, lo, lo | 0x04}; // Enable pulse
+HAL_I2C_Master_Transmit(&hi2c1, LCD_ADDR, arr, 4, 100); }
+
+void LCD_Init(void) { HAL_Delay(50); LCD_Send(0x33, 0); LCD_Send(0x32,
+0); LCD_Send(0x28, 0); // 4-bit mode LCD_Send(0x0C, 0); LCD_Send(0x06,
+0); LCD_Send(0x01, 0); // Display on, clear HAL_Delay(2); }
+
+void LCD_Print(char str) { while (str) LCD_Send(*str++, 1); }
+
+4.  Inside main(), under /* USER CODE BEGIN 2 */:
+
+LCD_Init(); LCD_Print(“LCD Test OK!”);
+
+5.  Build and flash. You should see the text on the LCD.
+
+============================================================ TEST 2: 4x4
+KEYPAD & UART (SERIAL MONITOR)
+============================================================
+
+We will scan the keypad and print the pressed key to your computer
+screen.
+
+1.  CubeMX:
+    -   Connectivity -> USART2 -> Mode: Asynchronous (Pins PA2/PA3,
+        these connect to the ST-Link USB).
+    -   System Core -> GPIO:
+        -   Set PC0, PC1, PC2, PC3 to GPIO_Output (Rows).
+        -   Set PC4, PC5, PC6, PC7 to GPIO_Input and set
+            Pull-up/Pull-down to Pull-up (Columns).
+2.  Generate code.
+3.  STM32CubeIDE:
+    -   Add #include <stdio.h> at the top.
+    -   Add this function above main():
+
+char Keypad_Scan(void) { char keys[4][4] = {{‘1’,‘2’,‘3’,‘A’},
+{‘4’,‘5’,‘6’,‘B’}, {‘7’,‘8’,‘9’,‘C’}, {’*‘,’0’,‘#’,‘D’}}; uint16_t
+rows[4] = {GPIO_PIN_0, GPIO_PIN_1, GPIO_PIN_2, GPIO_PIN_3}; uint16_t
+cols[4] = {GPIO_PIN_4, GPIO_PIN_5, GPIO_PIN_6, GPIO_PIN_7};
+
+    for (int r = 0; r < 4; r++) {
+        // Drive current row LOW, others HIGH
+        for(int i=0; i<4; i++) HAL_GPIO_WritePin(GPIOC, rows[i], (i==r)?GPIO_PIN_RESET:GPIO_PIN_SET);
+        // Read columns
+        for (int c = 0; c < 4; c++) {
+            if (HAL_GPIO_ReadPin(GPIOC, cols[c]) == GPIO_PIN_RESET) {
+                HAL_Delay(20); // Debounce
+                if (HAL_GPIO_ReadPin(GPIOC, cols[c]) == GPIO_PIN_RESET) {
+                    while(HAL_GPIO_ReadPin(GPIOC, cols[c]) == GPIO_PIN_RESET); // Wait for release
+                    return keys[r][c];
+                }
+            }
+        }
+    }
+    return 0;
+
+}
+
+4.  Inside main(), in the while(1) loop:
+
+char key = Keypad_Scan(); if (key != 0) { printf(“Key Pressed: %c\r\n”,
+key); } HAL_Delay(50);
+
+5.  How to Test:
+    -   Open a Serial Terminal (like PuTTY, Tera Term, or the built-in
+        STM32CubeIDE console).
+    -   Connect to the ST-Link COM port at 115200 baud.
+    -   Press buttons on the keypad; you should see them printed.
+
+============================================================ TEST 3:
+STEPPER MOTORS (ULN2003)
+============================================================
+
+1.  CubeMX:
+    -   Set PA0, PA1, PA2, PA3 to GPIO_Output (Motor 1).
+    -   Set PB12, PB13, PB14, PB15 to GPIO_Output (Motor 2).
+    -   (Optional) Rename the pins in CubeMX to M1_IN1, M1_IN2, etc.,
+        for easier coding.
+2.  Generate code.
+3.  STM32CubeIDE:
+    -   Add this function above main():
+
+// Full-step sequence (4 steps) // IN4, IN3, IN2, IN1 uint8_t
+step_seq[4] = {0x01, 0x02, 0x04, 0x08};
+
+void Step_Motor1(int steps, int direction) { for (int i = 0; i < steps;
+i++) { int step_index = direction ? i % 4 : 3 - (i % 4);
+
+        // Write to PA0-PA3
+        HAL_GPIO_WritePin(GPIOA, GPIO_PIN_0, (step_seq[step_index] & 0x01) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(GPIOA, GPIO_PIN_1, (step_seq[step_index] & 0x02) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(GPIOA, GPIO_PIN_2, (step_seq[step_index] & 0x04) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(GPIOA, GPIO_PIN_3, (step_seq[step_index] & 0x08) ? GPIO_PIN_SET : GPIO_PIN_RESET);
+
+        HAL_Delay(2); // 2ms delay gives smooth rotation. Lower = faster, Higher = slower.
+    }
+
+}
+
+4.  Inside main(), in the while(1) loop:
+
+// Rotate Motor 1 clockwise for 1 full revolution (2048 steps)
+Step_Motor1(2048, 1); HAL_Delay(1000);
+
+// Rotate Motor 1 counter-clockwise for 1 full revolution
+Step_Motor1(2048, 0); HAL_Delay(1000);
+
+5.  Build and flash. The motor should rotate.
+    -   Repeat the code logic for Motor 2 on GPIOB if needed.
+
+============================================================ TEST 4: IR
+SENSOR, BUZZER, AND LEDs
+============================================================
+
+1.  CubeMX:
+    -   Set PB0 to GPIO_Input (IR Sensor). Set Pull-up to Pull-up.
+    -   Set PB1 (Buzzer), PB4, PB5, PB6 (LEDs) to GPIO_Output.
+2.  Generate code.
+3.  STM32CubeIDE: In the while(1) loop:
+
+// Read IR Sensor (Usually LOW when an object is detected) if
+(HAL_GPIO_ReadPin(GPIOB, GPIO_PIN_0) == GPIO_PIN_RESET) { // Object
+detected! HAL_GPIO_WritePin(GPIOB, GPIO_PIN_4, GPIO_PIN_SET); // Green
+LED ON HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_SET); // Buzzer ON
+} else { // No object HAL_GPIO_WritePin(GPIOB, GPIO_PIN_4,
+GPIO_PIN_RESET); // Green LED OFF HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1,
+GPIO_PIN_RESET); // Buzzer OFF } HAL_Delay(100);
+
+4.  Build and flash. Wave your hand in front of the IR sensor; the LED
+    and buzzer should activate.
+
+============================================================ NEXT STEPS
+============================================================
+
+Once you have confirmed all four tests work independently, reply back,
+and I will give you the full, unified FreeRTOS code that brings the
+motors, keypad, LCD, and state machine together for the final Dispenser
+Project.
