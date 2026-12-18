@@ -1,0 +1,114 @@
+#include <Arduino.h> #include <Wire.h> #include <LiquidCrystal_I2C.h>
+#include <Servo.h>
+
+// —————- PINS —————- #define SERVO_PIN PA6 // D12 #define BUZZER_PIN
+PB5 // D4 (Low-level trigger: LOW = ON) #define BTN_PIN PC13 // Onboard
+blue button B1 (Active LOW)
+
+#define BUZZER_ON() digitalWrite(BUZZER_PIN, LOW) #define BUZZER_OFF()
+digitalWrite(BUZZER_PIN, HIGH)
+
+// —————- OBJECTS —————- LiquidCrystal_I2C lcd(0x27, 16, 2); Servo
+dispenserServo;
+
+// —————- CONFIG —————- const uint16_t INTERVAL_SEC = 5; // Fixed 5
+seconds const uint8_t NUM_SLOTS = 5; const uint8_t
+SLOT_ANGLES[NUM_SLOTS] = {20, 55, 90, 125, 160};
+
+bool isRunning = false;
+
+// —————- HELPERS —————- void beepOnce(uint16_t ms = 120) { BUZZER_ON();
+delay(ms); BUZZER_OFF(); }
+
+// Returns true if B1 was pressed (debounced) bool buttonPressed() { if
+(digitalRead(BTN_PIN) == LOW) { delay(30); if (digitalRead(BTN_PIN) ==
+LOW) { while (digitalRead(BTN_PIN) == LOW) { delay(5); // Wait for
+release } return true; } } return false; }
+
+void showIdle() { lcd.clear(); lcd.setCursor(0, 0); lcd.print(“Press B1:
+START”); lcd.setCursor(0, 1); lcd.print(“Fixed Time: 5s”); }
+
+void parkServo() { BUZZER_OFF(); dispenserServo.write(SLOT_ANGLES[0]);
+delay(400); }
+
+// Wait 5 seconds in 50ms chunks; abort if B1 is pressed bool
+waitFiveSeconds(uint8_t slot) { for (uint16_t rem = INTERVAL_SEC; rem >
+0; rem–) { lcd.setCursor(0, 0); lcd.print(“Slot”);
+lcd.print((int)(slot + 1)); lcd.print(“/5 Stopped”); lcd.setCursor(0,
+1); lcd.print(“Wait:”); lcd.print((int)rem); lcd.print(“s”);
+
+        for (uint8_t t = 0; t < 20; t++) {
+            if (digitalRead(BTN_PIN) == LOW) {
+                delay(30);
+                if (digitalRead(BTN_PIN) == LOW) {
+                    while (digitalRead(BTN_PIN) == LOW) delay(5);
+                    return false; // Stop requested
+                }
+            }
+            delay(50);
+        }
+    }
+    return true;
+
+}
+
+// —————- RUN CYCLE —————- void runCycle() { isRunning = true;
+
+    while (isRunning) {
+        for (uint8_t slot = 0; slot < NUM_SLOTS; slot++) {
+            // 1. Spin to compartment + beep once when spinning starts
+            lcd.clear();
+            lcd.setCursor(0, 0);
+            lcd.print("Slot ");
+            lcd.print((int)(slot + 1));
+            lcd.print("/5 Spinning");
+            lcd.setCursor(0, 1);
+            lcd.print("Moving servo...");
+
+            beepOnce(120);
+            dispenserServo.write(SLOT_ANGLES[slot]);
+            delay(750);
+
+            // 2. Servo stopped + beep once when stopped
+            beepOnce(120);
+            lcd.setCursor(0, 0);
+            lcd.print("Slot ");
+            lcd.print((int)(slot + 1));
+            lcd.print("/5 Stopped  ");
+
+            // 3. Wait fixed 5 seconds (or stop if B1 pressed)
+            if (!waitFiveSeconds(slot)) {
+                isRunning = false;
+                break;
+            }
+        }
+    }
+
+    parkServo();
+    showIdle();
+
+}
+
+// —————- SETUP —————- void setup() { Serial.begin(115200);
+
+    pinMode(BUZZER_PIN, OUTPUT);
+    BUZZER_OFF();
+
+    pinMode(BTN_PIN, INPUT_PULLUP); // Blue button B1 on PC13
+
+    Wire.setSCL(PB8);
+    Wire.setSDA(PB9);
+    Wire.begin();
+    lcd.init();
+    lcd.backlight();
+
+    dispenserServo.attach(SERVO_PIN);
+    dispenserServo.write(SLOT_ANGLES[0]);
+    delay(500);
+
+    showIdle();
+
+}
+
+// —————- LOOP —————- void loop() { if (buttonPressed()) { runCycle(); }
+delay(20); }
