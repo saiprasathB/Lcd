@@ -1,0 +1,213 @@
+#include <Arduino.h> #include <Wire.h> #include <LiquidCrystal_I2C.h>
+#include <Servo.h>
+
+// —————- PIN DEFINITIONS —————- #define SERVO_PIN PA6 // CN5 D12
+#define BUZZER_PIN PB5 // CN5 D4 (Low-level trigger: LOW = ON)
+
+// 4x4 Matrix Keypad pins const uint8_t ROW_PINS[4] = {PC0, PC1, PC2,
+PC3}; // R1..R4 const uint8_t COL_PINS[4] = {PC4, PC5, PC6, PC7}; //
+C1..C4
+
+#define BUZZER_ON() digitalWrite(BUZZER_PIN, LOW) #define BUZZER_OFF()
+digitalWrite(BUZZER_PIN, HIGH)
+
+// —————- SYSTEM OBJECTS —————- LiquidCrystal_I2C lcd(0x27, 16, 2);
+Servo dispenserServo;
+
+// 5 fixed compartments across safe SG90 180° range const uint8_t
+NUM_SLOTS = 5; const uint8_t SLOT_ANGLES[NUM_SLOTS] = {20, 55, 90, 125,
+160};
+
+// —————- STATE VARIABLES —————- uint16_t intervalSec = 5; // Default
+interval (seconds) uint8_t inputLen = 0; uint16_t inputVal = 0; uint8_t
+startSlot = 0; // 0..4 bool isRunning = false;
+
+// —————- KEYPAD SCANNER —————- char keypadScan() { const char
+keys[4][4] = { {‘1’, ‘2’, ‘3’, ‘A’}, {‘4’, ‘5’, ‘6’, ‘B’}, {‘7’, ‘8’,
+‘9’, ‘C’}, {’*‘, ’0’, ‘#’, ‘D’} };
+
+    for (uint8_t r = 0; r < 4; r++) {
+        for (uint8_t i = 0; i < 4; i++) {
+            digitalWrite(ROW_PINS[i], (i == r) ? LOW : HIGH);
+        }
+        delayMicroseconds(50);
+
+        for (uint8_t c = 0; c < 4; c++) {
+            if (digitalRead(COL_PINS[c]) == LOW) {
+                delay(20); // Debounce
+                if (digitalRead(COL_PINS[c]) == LOW) {
+                    while (digitalRead(COL_PINS[c]) == LOW) {
+                        delay(1); // Wait for key release
+                    }
+                    return keys[r][c];
+                }
+            }
+        }
+    }
+    return 0;
+
+}
+
+// —————- HELPERS —————- void beepOnce(uint16_t ms = 120) { BUZZER_ON();
+delay(ms); BUZZER_OFF(); }
+
+void showIdleScreen() { lcd.clear();
+
+    lcd.setCursor(0, 0);
+    if (inputLen > 0) {
+        lcd.print("Set Sec: ");
+        lcd.print((int)inputVal);
+        lcd.print("s");
+    } else {
+        lcd.print("Interval: ");
+        lcd.print((int)intervalSec);
+        lcd.print("s");
+    }
+
+    lcd.setCursor(0, 1);
+    lcd.print("Slot ");
+    lcd.print((int)(startSlot + 1));
+    lcd.print(" #:Go D:Stop");
+
+}
+
+void parkServo() { BUZZER_OFF(); dispenserServo.write(SLOT_ANGLES[0]);
+delay(400); }
+
+// Countdown wait; returns false if ‘D’ (Stop) is pressed bool
+waitWithCountdown(uint8_t slot) { for (uint16_t rem = intervalSec; rem >
+0; rem–) { lcd.setCursor(0, 0); lcd.print(“Slot”);
+lcd.print((int)(slot + 1)); lcd.print(“/5 Stopped”); lcd.setCursor(0,
+1); lcd.print(“Wait:”); lcd.print((int)rem); lcd.print(“s”);
+
+        // Split 1 second into 20 x 50ms chunks to catch Stop ('D')
+        for (uint8_t t = 0; t < 20; t++) {
+            char k = keypadScan();
+            if (k == 'D') {
+                return false;
+            }
+            delay(50);
+        }
+    }
+    return true;
+
+}
+
+// —————- DISPENSE SEQUENCE —————- void runAllCompartments() { isRunning
+= true;
+
+    while (isRunning) {
+        for (uint8_t i = 0; i < NUM_SLOTS; i++) {
+            uint8_t slot = (startSlot + i) % NUM_SLOTS;
+
+            // 1. Spin to compartment + beep once at spin start
+            lcd.clear();
+            lcd.setCursor(0, 0);
+            lcd.print("Slot ");
+            lcd.print((int)(slot + 1));
+            lcd.print("/5 Spinning");
+            lcd.setCursor(0, 1);
+            lcd.print("Moving servo...");
+
+            beepOnce(120);
+            dispenserServo.write(SLOT_ANGLES[slot]);
+            delay(750); // Allow SG90 to reach position
+
+            // 2. Stopped + beep once when stopped
+            beepOnce(120);
+            lcd.setCursor(0, 0);
+            lcd.print("Slot ");
+            lcd.print((int)(slot + 1));
+            lcd.print("/5 Stopped  ");
+
+            // 3. Wait selected interval
+            if (!waitWithCountdown(slot)) {
+                isRunning = false;
+                break;
+            }
+        }
+    }
+
+    parkServo();
+    showIdleScreen();
+
+}
+
+// —————- SETUP —————- void setup() { Serial.begin(115200);
+
+    pinMode(BUZZER_PIN, OUTPUT);
+    BUZZER_OFF();
+
+    for (uint8_t i = 0; i < 4; i++) {
+        pinMode(ROW_PINS[i], OUTPUT);
+        digitalWrite(ROW_PINS[i], HIGH);
+        pinMode(COL_PINS[i], INPUT_PULLUP);
+    }
+
+    // I2C LCD on PB8 (SCL) / PB9 (SDA)
+    Wire.setSCL(PB8);
+    Wire.setSDA(PB9);
+    Wire.begin();
+    lcd.init();
+    lcd.backlight();
+
+    dispenserServo.attach(SERVO_PIN);
+    dispenserServo.write(SLOT_ANGLES[0]);
+    delay(500);
+
+    showIdleScreen();
+
+}
+
+// —————- LOOP —————- void loop() { char key = keypadScan(); if (key ==
+0) return;
+
+    // 0-9: Enter seconds interval
+    if (key >= '0' && key <= '9') {
+        if (inputLen < 3) {
+            inputVal = (inputVal * 10) + (uint16_t)(key - '0');
+            inputLen++;
+            showIdleScreen();
+        }
+    }
+    // # or A: Confirm seconds and Start cycle
+    else if (key == '#' || key == 'A') {
+        if (inputLen > 0) {
+            if (inputVal < 1) inputVal = 1;
+            if (inputVal > 300) inputVal = 300;
+            intervalSec = inputVal;
+            inputLen = 0;
+            inputVal = 0;
+        }
+        runAllCompartments();
+    }
+    // B: Backspace
+    else if (key == 'B') {
+        if (inputLen > 0) {
+            inputLen--;
+            inputVal /= 10;
+            showIdleScreen();
+        }
+    }
+    // C: Cycle starting compartment
+    else if (key == 'C') {
+        startSlot = (startSlot + 1) % NUM_SLOTS;
+        showIdleScreen();
+    }
+    // *: Clear / reset default 5s
+    else if (key == '*') {
+        inputLen = 0;
+        inputVal = 0;
+        intervalSec = 5;
+        showIdleScreen();
+    }
+    // D: Stop and park
+    else if (key == 'D') {
+        isRunning = false;
+        inputLen = 0;
+        inputVal = 0;
+        parkServo();
+        showIdleScreen();
+    }
+
+}
